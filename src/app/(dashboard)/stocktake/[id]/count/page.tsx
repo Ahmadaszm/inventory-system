@@ -17,6 +17,8 @@ function uuid() {
   })
 }
 
+const OK_STATUSES = ["COUNTED", "UNKNOWN_COUNTED", "ACCUMULATED", "UPDATED"]
+
 export default function CountPage() {
   const { status } = useSession()
   const router = useRouter()
@@ -461,7 +463,7 @@ export default function CountPage() {
           {lastResult && (
             <div className={`text-sm p-3 rounded-xl border ${
               lastResult.status === "ERROR" ? "bg-red-50 border-red-200 text-red-800" :
-              okStatuses.includes(lastResult.status) ? "bg-emerald-50 border-emerald-200 text-emerald-900" :
+              OK_STATUSES.includes(lastResult.status) ? "bg-emerald-50 border-emerald-200 text-emerald-900" :
               "bg-slate-50 border-slate-200"
             }`}>
               {lastResult.message || lastResult.status}
@@ -499,5 +501,3 @@ export default function CountPage() {
     </div>
   )
 }
-
-const okStatuses = ["COUNTED", "UNKNOWN_COUNTED", "ACCUMULATED", "UPDATED"]
