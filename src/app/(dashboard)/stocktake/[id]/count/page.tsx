@@ -35,6 +35,8 @@ export default function CountPage() {
   const [cameraActive, setCameraActive] = useState(false)
   const [cameraError, setCameraError] = useState("")
   const [editMode, setEditMode] = useState(false)
+  const [editStepIndex, setEditStepIndex] = useState<number | null>(null)
+  const [editRecordId, setEditRecordId] = useState<string | null>(null)
   const [showLinkPanel, setShowLinkPanel] = useState(false)
   const [linkBarcode, setLinkBarcode] = useState("")
   const [identifiedItem, setIdentifiedItem] = useState<any>(null)
@@ -72,6 +74,7 @@ export default function CountPage() {
         totalForItem: r.totalForItem ?? r.qty,
         qtyPcs: r.qtyPcs ?? 0,
         qtyKg: r.qtyKg ?? 0,
+        stepIndex: r.stepIndex,
       }))
       setHistory(rows)
     } catch {}
@@ -236,6 +239,8 @@ export default function CountPage() {
       setQty("")
       setCountNote("")
       setEditMode(false)
+      setEditStepIndex(null)
+      setEditRecordId(null)
       inputRef.current?.focus()
       await loadHistory()
     } catch (err: any) {
@@ -256,15 +261,49 @@ export default function CountPage() {
       qtyRef.current?.focus()
       return
     }
+    if (editMode && editStepIndex != null && editRecordId) {
+      setLoading(true)
+      setLastResult(null)
+      try {
+        const res = await fetch(`/api/stocktake/${sessionId}/records`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            recordId: editRecordId,
+            stepIndex: editStepIndex,
+            qty: parseFloat(qty),
+            unit: qtyUnit,
+          }),
+        })
+        const data = await res.json()
+        if (!res.ok) throw new Error(data.error || "فشل تعديل المشتاح")
+        setLastResult({ status: "UPDATED", message: data.message || "تم تعديل المشتاح" })
+        setQrInput("")
+        setQty("")
+        setCountNote("")
+        setEditMode(false)
+        setEditStepIndex(null)
+        setEditRecordId(null)
+        inputRef.current?.focus()
+        await loadHistory()
+      } catch (err: any) {
+        setLastResult({ status: "ERROR", message: err.message })
+      } finally {
+        setLoading(false)
+      }
+      return
+    }
     await submitCount(qrInput, parseFloat(qty), editMode ? "replace" : "add")
   }
 
-  function startEdit(h: any) {
-    setQrInput(h.qr)
-    setQty(String(h.totalForItem ?? h.qty))
-    if (h.unit === "KG") setQtyUnit("KG")
+  function startEditStep(h: any, stepIndex: number, step: any) {
+    setQrInput(h.qr || "")
+    setQty(String(step?.qty ?? h.qty ?? ""))
+    setQtyUnit(step?.unit === "KG" || h.unit === "KG" ? "KG" : "PCS")
     setEditMode(true)
-    identifyBarcode(h.qr)
+    setEditStepIndex(typeof step?.stepIndex === "number" ? step.stepIndex : stepIndex)
+    setEditRecordId(h.recordId || h.id || null)
+    identifyBarcode(h.qr || "")
     qtyRef.current?.focus()
     window.scrollTo({ top: 0, behavior: "smooth" })
   }
@@ -384,8 +423,8 @@ export default function CountPage() {
         <form onSubmit={handleSubmit} className="bg-white rounded-2xl shadow-sm p-3 space-y-3">
           {editMode && (
             <div className="bg-amber-50 border border-amber-300 text-amber-900 text-sm p-3 rounded-xl flex justify-between items-center">
-              <span>وضع التعديل — استبدال الكمية</span>
-              <button type="button" className="min-h-[40px] px-3 rounded-lg border border-amber-400 text-xs" onClick={() => { setEditMode(false); setQty("") }}>إلغاء</button>
+              <span>وضع تعديل المشتاح{editStepIndex != null ? ` ${editStepIndex + 1}` : ""} — أدخل الكمية الجديدة فقط</span>
+              <button type="button" className="min-h-[40px] px-3 rounded-lg border border-amber-400 text-xs" onClick={() => { setEditMode(false); setEditStepIndex(null); setEditRecordId(null); setQty("") }}>إلغاء</button>
             </div>
           )}
 
@@ -487,7 +526,7 @@ export default function CountPage() {
 
         <CountHistoryList
           groups={groups}
-          onEdit={startEdit}
+          onEditStep={startEditStep}
           onDelete={deleteRecord}
           onRefresh={loadHistory}
         />
