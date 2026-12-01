@@ -14,16 +14,18 @@ type Step = {
   qtyPcs?: number
   qtyKg?: number
   recordId?: string
+  stepIndex?: number
 }
 
 export function CountHistoryList({
   groups,
-  onEdit,
+  onEditStep,
   onDelete,
   onRefresh,
 }: {
   groups: [string, Step[]][]
-  onEdit: (h: Step) => void
+  /** Edit a single مشتاح (step). stepIndex is oldest-first (مشتاح 1 = 0). */
+  onEditStep: (h: Step, stepIndex: number, step: Step) => void
   onDelete: (h: Step) => void
   onRefresh: () => void
 }) {
@@ -67,18 +69,30 @@ export function CountHistoryList({
                         {ordered.map((s, i) => (
                           <li
                             key={s.id || `${key}-${i}`}
-                            className="flex justify-between text-xs text-slate-700"
+                            className="flex justify-between items-center gap-2 text-xs text-slate-700"
                           >
-                            <span>
+                            <span className="min-w-0">
                               المشتاح {i + 1}
                               {s.time ? (
                                 <span className="text-slate-400 mr-1"> · {s.time}</span>
                               ) : null}
                             </span>
-                            <span className="font-bold text-slate-900">
+                            <span className="font-bold text-slate-900 shrink-0">
                               {unitLabel(s.unit, s.qty)}
-                              {s.mode === "replace" ? " (استبدال)" : ""}
                             </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onEditStep(
+                                  h,
+                                  typeof s.stepIndex === "number" ? s.stepIndex : i,
+                                  s
+                                )
+                              }
+                              className="text-[11px] px-2 py-0.5 rounded-lg border bg-white shrink-0"
+                            >
+                              تعديل
+                            </button>
                           </li>
                         ))}
                         <li className="flex justify-between text-sm font-bold text-[#9B1B1E] pt-1 border-t border-dashed border-slate-200">
@@ -87,17 +101,19 @@ export function CountHistoryList({
                         </li>
                       </ul>
                     ) : (
-                      <p className="text-sm font-bold text-[#9B1B1E] mt-1">{totalLabel}</p>
+                      <div className="flex items-center justify-between mt-1 gap-2">
+                        <p className="text-sm font-bold text-[#9B1B1E]">{totalLabel}</p>
+                        <button
+                          type="button"
+                          onClick={() => onEditStep(h, 0, ordered[0] || h)}
+                          className="text-xs px-2 py-1 rounded-lg border bg-white"
+                        >
+                          تعديل
+                        </button>
+                      </div>
                     )}
                   </div>
                   <div className="flex flex-col gap-1 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => onEdit(h)}
-                      className="text-xs px-2 py-1 rounded-lg border bg-white"
-                    >
-                      تعديل
-                    </button>
                     <button
                       type="button"
                       onClick={() => onDelete(h)}
