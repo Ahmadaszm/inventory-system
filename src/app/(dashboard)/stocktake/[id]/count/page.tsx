@@ -114,6 +114,14 @@ export default function CountPage() {
   }, [status, sessionId])
 
   useEffect(() => {
+    if (!sessionId) return
+    try {
+      localStorage.setItem("last-count-url", `/stocktake/${sessionId}/count`)
+      localStorage.setItem("last-count-session", sessionId)
+    } catch {}
+  }, [sessionId])
+
+  useEffect(() => {
     return () => { stopCamera() }
   }, [])
 
