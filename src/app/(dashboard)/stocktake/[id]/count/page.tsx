@@ -17,6 +17,7 @@ import {
   removePending,
 } from "@/lib/offlineQueue"
 import { cacheItem, lookupCachedItem } from "@/lib/itemCache"
+import { searchCatalogLocal, syncCatalogFromServer, getCatalogMeta } from "@/lib/itemCatalog"
 
 function uuid() {
   return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
@@ -99,6 +100,24 @@ export default function CountPage() {
     if (status === "authenticated" && sessionId) loadHistory()
   }, [status, sessionId])
 
+  // Sync offline item catalog when online (once per day or if empty)
+  useEffect(() => {
+    if (status !== "authenticated") return
+    if (typeof navigator !== "undefined" && !navigator.onLine) return
+    let cancelled = false
+    ;(async () => {
+      try {
+        const meta = getCatalogMeta()
+        const day = 24 * 60 * 60 * 1000
+        const stale = !meta || !meta.count || Date.now() - (meta.syncedAt || 0) > day
+        if (!stale) return
+        await syncCatalogFromServer()
+      } catch {}
+      if (cancelled) return
+    })()
+    return () => { cancelled = true }
+  }, [status])
+
   useEffect(() => {
     return () => { stopCamera() }
   }, [])
@@ -113,10 +132,35 @@ export default function CountPage() {
     }
     setItemSearching(true)
     itemSearchTimer.current = setTimeout(async () => {
+      const query = q.trim()
+      // Offline: local catalog only
+      if (typeof navigator !== "undefined" && !navigator.onLine) {
+        try {
+          const local = await searchCatalogLocal(query)
+          setItemSearchResults(local)
+        } catch {
+          setItemSearchResults([])
+        } finally {
+          setItemSearching(false)
+        }
+        return
+      }
       try {
-        const res = await fetch(`/api/items?q=${encodeURIComponent(q.trim())}`)
-        const data = await res.json()
-        setItemSearchResults(data.items || [])
+        const res = await fetch(`/api/items?q=${encodeURIComponent(query)}`)
+        if (res.ok) {
+          const data = await res.json()
+          const items = data.items || []
+          setItemSearchResults(items)
+          for (const it of items.slice(0, 30)) {
+            if (it.nameAr) cacheItem({ sku: it.sku, nameAr: it.nameAr, nameEn: it.nameEn, qrCode: it.sku })
+          }
+          setItemSearching(false)
+          return
+        }
+      } catch {}
+      try {
+        const local = await searchCatalogLocal(query)
+        setItemSearchResults(local)
       } catch {
         setItemSearchResults([])
       } finally {
