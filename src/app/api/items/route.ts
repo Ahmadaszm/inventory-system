@@ -7,6 +7,35 @@ export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
   if (!session?.user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
 
+  // Lightweight catalog dump for offline search on devices
+  const catalogMode = req.nextUrl.searchParams.get("catalog") === "1"
+  if (catalogMode) {
+    const cursor = req.nextUrl.searchParams.get("cursor") || undefined
+    const take = Math.min(2000, Math.max(100, parseInt(req.nextUrl.searchParams.get("take") || "1000", 10) || 1000))
+    const rows = await prisma.item.findMany({
+      where: { isActive: true },
+      select: {
+        id: true,
+        sku: true,
+        nameAr: true,
+        nameEn: true,
+        uom: true,
+        internalId: true,
+      },
+      orderBy: { id: "asc" },
+      take: take + 1,
+      ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+    })
+    const hasMore = rows.length > take
+    const items = hasMore ? rows.slice(0, take) : rows
+    const nextCursor = hasMore ? items[items.length - 1]?.id : null
+    return NextResponse.json({
+      items,
+      nextCursor,
+      hasMore,
+    })
+  }
+
   const {
     arabicNormalize,
     arabicSearchVariants,
