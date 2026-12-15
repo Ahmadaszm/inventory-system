@@ -212,6 +212,11 @@ export default function CountPage() {
   async function identifyBarcode(code: string) {
     const qrClean = code.replace(/[\r\n]+/g, " ").trim()
     if (!qrClean) { setIdentifiedItem(null); return }
+    if (!isOnline()) {
+      setIdentifiedItem(null)
+      setIdentifying(false)
+      return
+    }
     setIdentifying(true)
     try {
       const res = await fetch("/api/scan", {
@@ -219,6 +224,10 @@ export default function CountPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ qrCode: qrClean }),
       })
+      if (!res.ok) {
+        setIdentifiedItem(null)
+        return
+      }
       const data = await res.json()
       if (data.status === "FOUND" && data.carton?.item) {
         setIdentifiedItem({
@@ -256,21 +265,25 @@ export default function CountPage() {
       itemSku: identifiedItem?.sku || undefined,
     }
 
+    async function saveOffline(reason: string) {
+      await enqueueCount(offlinePayload)
+      setLastResult({
+        status: "PENDING_SYNC",
+        message: reason || "تم الحفظ على الجهاز — ستتم المزامنة عند عودة الإنترنت",
+      })
+      setQrInput("")
+      setQty("")
+      setCountNote("")
+      setEditMode(false)
+      setEditStepIndex(null)
+      setEditRecordId(null)
+      inputRef.current?.focus()
+      await loadHistory()
+    }
+
     if (!isOnline()) {
       try {
-        await enqueueCount(offlinePayload)
-        setLastResult({
-          status: "PENDING_SYNC",
-          message: "تم الحفظ على الجهاز — ستتم المزامنة عند عودة الإنترنت",
-        })
-        setQrInput("")
-        setQty("")
-        setCountNote("")
-        setEditMode(false)
-        setEditStepIndex(null)
-        setEditRecordId(null)
-        inputRef.current?.focus()
-        await loadHistory()
+        await saveOffline("لا يوجد اتصال — تم الحفظ محلياً وسيُزامَن عند عودة الإنترنت")
       } catch (err: any) {
         setLastResult({ status: "ERROR", message: err?.message || "فشل الحفظ المحلي" })
       } finally {
@@ -293,8 +306,27 @@ export default function CountPage() {
           notes: notes || undefined,
         }),
       })
-      const data = await res.json()
-      if (!res.ok) throw new Error(data.error || "فشل التسجيل")
+
+      let data: any = {}
+      try {
+        data = await res.json()
+      } catch {
+        data = {}
+      }
+
+      if (!res.ok) {
+        const serverMsg = String(data.error || data.message || "")
+        if (res.status === 401 || res.status === 403 || res.status === 400 || res.status === 422) {
+          throw new Error(serverMsg || "تعذر التسجيل")
+        }
+        await saveOffline(
+          serverMsg
+            ? `الخادم غير متاح — حُفظ محلياً (${serverMsg})`
+            : "الخادم غير متاح — تم الحفظ محلياً وسيُزامَن لاحقاً"
+        )
+        return
+      }
+
       setLastResult(data)
       if (data.status === "UNKNOWN_COUNTED" || data.record?.isUnknownQr) {
         setLinkBarcode(qrClean)
@@ -318,30 +350,22 @@ export default function CountPage() {
       inputRef.current?.focus()
       await loadHistory()
     } catch (err: any) {
-      const msg = String(err?.message || "")
-      const looksNetwork =
-        !navigator.onLine ||
-        /failed to fetch|network|timeout|load failed|FetchError|ERR_/i.test(msg)
-      if (looksNetwork) {
-        try {
-          await enqueueCount(offlinePayload)
-          setLastResult({
-            status: "PENDING_SYNC",
-            message: "تعذر الاتصال — تم الحفظ محلياً وسيُزامَن لاحقاً",
-          })
-          setQrInput("")
-          setQty("")
-          setCountNote("")
-          setEditMode(false)
-          setEditStepIndex(null)
-          setEditRecordId(null)
-          inputRef.current?.focus()
-          await loadHistory()
-        } catch (e2: any) {
-          setLastResult({ status: "ERROR", message: e2?.message || msg })
-        }
-      } else {
+      const msg = String(err?.message || "Failed to fetch")
+      const isBusiness =
+        /صلاح|غير مصرح|validation|invalid|مطلوب|غير مسموح|session|جلسة/i.test(msg) &&
+        !/fetch|network|timeout|load failed|ERR_/i.test(msg)
+
+      if (isBusiness) {
         setLastResult({ status: "ERROR", message: msg })
+      } else {
+        try {
+          await saveOffline("تعذر الاتصال بالخادم — تم الحفظ على الجهاز وسيُزامَن تلقائياً")
+        } catch (e2: any) {
+          setLastResult({
+            status: "ERROR",
+            message: e2?.message || "فشل التسجيل وفشل الحفظ المحلي",
+          })
+        }
       }
     } finally {
       setLoading(false)
@@ -506,7 +530,7 @@ export default function CountPage() {
           </div>
         </div>
         <button type="button" onClick={() => (cameraActive ? stopCamera() : startCamera())}
-          className={`shrink-0 min-h-[44px] px-3 rounded-xl text-sm font-bold ${cameraActive ? "bg-white text-red-700" : "bg-emerald-500 text-white"}`}>
+          className={`shrink-0 min-h-[44px] px-3 rounded-xl text-sm font-bold ${cameraActive ? "bg-white text-red-700" : "bg-emerald-500 text-white"`}>
           {cameraActive ? "⏹ إيقاف" : "📷 كاميرا"}
         </button>
       </header>
