@@ -1,5 +1,5 @@
 /**
- * Offline count queue — IndexedDB backed.
+ * Offline count queue — IndexedDB + localStorage fallback.
  * Counts are saved locally when offline and synced when connectivity returns.
  */
 
@@ -23,6 +23,7 @@ export type PendingCount = {
 const DB_NAME = "zmzm-offline-v1"
 const STORE = "pendingCounts"
 const DB_VERSION = 1
+const LS_KEY = "zmzm-pending-counts-v1"
 
 function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -53,6 +54,25 @@ function txDone(tx: IDBTransaction): Promise<void> {
   })
 }
 
+function lsRead(): PendingCount[] {
+  try {
+    const raw = localStorage.getItem(LS_KEY)
+    if (!raw) return []
+    const arr = JSON.parse(raw)
+    return Array.isArray(arr) ? arr : []
+  } catch {
+    return []
+  }
+}
+
+function lsWrite(rows: PendingCount[]) {
+  try {
+    localStorage.setItem(LS_KEY, JSON.stringify(rows))
+  } catch {
+    /* quota */
+  }
+}
+
 export async function enqueueCount(
   item: Omit<PendingCount, "status" | "attempts" | "lastError">
 ): Promise<PendingCount> {
@@ -61,25 +81,43 @@ export async function enqueueCount(
     status: "pending",
     attempts: 0,
   }
-  const db = await openDb()
-  const tx = db.transaction(STORE, "readwrite")
-  tx.objectStore(STORE).put(row)
-  await txDone(tx)
-  db.close()
+  try {
+    const db = await openDb()
+    const tx = db.transaction(STORE, "readwrite")
+    tx.objectStore(STORE).put(row)
+    await txDone(tx)
+    db.close()
+  } catch {
+    const all = lsRead().filter((r) => r.id !== row.id)
+    all.push(row)
+    lsWrite(all)
+  }
   return row
 }
 
 export async function listPending(sessionId?: string): Promise<PendingCount[]> {
-  const db = await openDb()
-  const tx = db.transaction(STORE, "readonly")
-  const store = tx.objectStore(STORE)
-  const rows: PendingCount[] = await new Promise((resolve, reject) => {
-    const req = store.getAll()
-    req.onsuccess = () => resolve((req.result || []) as PendingCount[])
-    req.onerror = () => reject(req.error)
-  })
-  await txDone(tx)
-  db.close()
+  let rows: PendingCount[] = []
+  try {
+    const db = await openDb()
+    const tx = db.transaction(STORE, "readonly")
+    const store = tx.objectStore(STORE)
+    rows = await new Promise((resolve, reject) => {
+      const req = store.getAll()
+      req.onsuccess = () => resolve((req.result || []) as PendingCount[])
+      req.onerror = () => reject(req.error)
+    })
+    await txDone(tx)
+    db.close()
+  } catch {
+    rows = lsRead()
+  }
+  try {
+    const ls = lsRead()
+    const ids = new Set(rows.map((r) => r.id))
+    for (const r of ls) {
+      if (!ids.has(r.id)) rows.push(r)
+    }
+  } catch {}
   const filtered = sessionId ? rows.filter((r) => r.sessionId === sessionId) : rows
   return filtered.sort((a, b) => a.createdAt - b.createdAt)
 }
@@ -93,27 +131,41 @@ export async function updatePending(
   id: string,
   patch: Partial<PendingCount>
 ): Promise<void> {
-  const db = await openDb()
-  const tx = db.transaction(STORE, "readwrite")
-  const store = tx.objectStore(STORE)
-  const existing: PendingCount | undefined = await new Promise((resolve, reject) => {
-    const req = store.get(id)
-    req.onsuccess = () => resolve(req.result as PendingCount | undefined)
-    req.onerror = () => reject(req.error)
-  })
-  if (existing) {
-    store.put({ ...existing, ...patch })
+  try {
+    const db = await openDb()
+    const tx = db.transaction(STORE, "readwrite")
+    const store = tx.objectStore(STORE)
+    const existing: PendingCount | undefined = await new Promise((resolve, reject) => {
+      const req = store.get(id)
+      req.onsuccess = () => resolve(req.result as PendingCount | undefined)
+      req.onerror = () => reject(req.error)
+    })
+    if (existing) {
+      store.put({ ...existing, ...patch })
+    }
+    await txDone(tx)
+    db.close()
+  } catch {
+    const all = lsRead()
+    const i = all.findIndex((r) => r.id === id)
+    if (i >= 0) {
+      all[i] = { ...all[i], ...patch }
+      lsWrite(all)
+    }
   }
-  await txDone(tx)
-  db.close()
 }
 
 export async function removePending(id: string): Promise<void> {
-  const db = await openDb()
-  const tx = db.transaction(STORE, "readwrite")
-  tx.objectStore(STORE).delete(id)
-  await txDone(tx)
-  db.close()
+  try {
+    const db = await openDb()
+    const tx = db.transaction(STORE, "readwrite")
+    tx.objectStore(STORE).delete(id)
+    await txDone(tx)
+    db.close()
+  } catch {}
+  try {
+    lsWrite(lsRead().filter((r) => r.id !== id))
+  } catch {}
 }
 
 export function isOnline(): boolean {
@@ -121,7 +173,6 @@ export function isOnline(): boolean {
   return navigator.onLine
 }
 
-/** Push one pending row to the server. Returns true on success. */
 export async function syncOne(row: PendingCount): Promise<{ ok: boolean; error?: string }> {
   await updatePending(row.id, { status: "syncing" })
   try {
@@ -161,7 +212,6 @@ export async function syncOne(row: PendingCount): Promise<{ ok: boolean; error?:
   }
 }
 
-/** Sync all pending (optionally for one session). Sequential to preserve order. */
 export async function syncAll(
   sessionId?: string,
   onProgress?: (done: number, total: number, last?: PendingCount) => void
@@ -182,7 +232,6 @@ export async function syncAll(
   return { synced, failed }
 }
 
-/** Convert pending rows to history-like entries for the count screen list */
 export function pendingToHistoryRows(rows: PendingCount[]) {
   return rows.map((r) => ({
     id: `pending-${r.id}`,
