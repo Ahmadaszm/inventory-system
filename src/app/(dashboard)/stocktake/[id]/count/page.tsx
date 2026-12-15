@@ -16,6 +16,7 @@ import {
   pendingToHistoryRows,
   removePending,
 } from "@/lib/offlineQueue"
+import { cacheItem, lookupCachedItem } from "@/lib/itemCache"
 
 function uuid() {
   return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
@@ -84,6 +85,12 @@ export default function CountPage() {
         qtyKg: r.qtyKg ?? 0,
         stepIndex: r.stepIndex,
       }))
+      // Warm local name cache from history
+      for (const r of data.records || []) {
+        if (r.nameAr && (r.sku || r.qr)) {
+          cacheItem({ sku: r.sku, nameAr: r.nameAr, qrCode: r.qr || r.sku })
+        }
+      }
       setHistory(rows)
       try {
         const pending = await listPending(sessionId)
@@ -127,7 +134,9 @@ export default function CountPage() {
   function pickItemFromSearch(it: any) {
     const code = String(it.sku || it.internalId || "").trim()
     setQrInput(code)
-    setIdentifiedItem({ sku: it.sku, nameAr: it.nameAr, nameEn: it.nameEn, qrCode: code })
+    const item = { sku: it.sku, nameAr: it.nameAr, nameEn: it.nameEn, qrCode: code }
+    setIdentifiedItem(item)
+    cacheItem(item)
     setItemSearchQ("")
     setItemSearchResults([])
     setShowLinkPanel(false)
@@ -140,6 +149,15 @@ export default function CountPage() {
     for (const code of codes) {
       setQrInput(code)
       setIdentifying(true)
+      const cached = lookupCachedItem(code)
+      if (cached) {
+        setIdentifiedItem({
+          sku: cached.sku,
+          nameAr: cached.nameAr,
+          nameEn: cached.nameEn,
+          qrCode: cached.qrCode || code,
+        })
+      }
       try {
         const res = await fetch("/api/scan", {
           method: "POST",
@@ -148,12 +166,14 @@ export default function CountPage() {
         })
         const data = await res.json()
         if (data.status === "FOUND" && data.carton?.item) {
-          setIdentifiedItem({
+          const item = {
             sku: data.carton.item.sku,
             nameAr: data.carton.item.nameAr,
             nameEn: data.carton.item.nameEn,
             qrCode: data.carton.qrCode || code,
-          })
+          }
+          setIdentifiedItem(item)
+          cacheItem(item)
           setIdentifying(false)
           qtyRef.current?.focus()
           return
@@ -165,7 +185,9 @@ export default function CountPage() {
         const items = data.items || []
         if (items.length === 1) {
           const it = items[0]
-          setIdentifiedItem({ sku: it.sku, nameAr: it.nameAr, nameEn: it.nameEn, qrCode: code })
+          const item = { sku: it.sku, nameAr: it.nameAr, nameEn: it.nameEn, qrCode: code }
+          setIdentifiedItem(item)
+          cacheItem(item)
           setQrInput(it.sku || code)
           setIdentifying(false)
           qtyRef.current?.focus()
@@ -178,6 +200,11 @@ export default function CountPage() {
           return
         }
       } catch {}
+      if (cached) {
+        setIdentifying(false)
+        qtyRef.current?.focus()
+        return
+      }
     }
     setIdentifying(false)
     setIdentifiedItem(null)
@@ -189,6 +216,23 @@ export default function CountPage() {
   async function identifyBarcode(code: string) {
     const qrClean = code.replace(/[\r\n]+/g, " ").trim()
     if (!qrClean) { setIdentifiedItem(null); return }
+
+    const cached = lookupCachedItem(qrClean)
+    if (cached) {
+      setIdentifiedItem({
+        sku: cached.sku,
+        nameAr: cached.nameAr,
+        nameEn: cached.nameEn,
+        qrCode: cached.qrCode || qrClean,
+      })
+    }
+
+    if (!isOnline()) {
+      if (!cached) setIdentifiedItem(null)
+      setIdentifying(false)
+      return
+    }
+
     setIdentifying(true)
     try {
       const res = await fetch("/api/scan", {
@@ -196,17 +240,25 @@ export default function CountPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ qrCode: qrClean }),
       })
+      if (!res.ok) {
+        if (!cached) setIdentifiedItem(null)
+        return
+      }
       const data = await res.json()
       if (data.status === "FOUND" && data.carton?.item) {
-        setIdentifiedItem({
+        const item = {
           sku: data.carton.item.sku,
           nameAr: data.carton.item.nameAr,
           nameEn: data.carton.item.nameEn,
           qrCode: data.carton.qrCode || qrClean,
-        })
-      } else setIdentifiedItem(null)
+        }
+        setIdentifiedItem(item)
+        cacheItem(item)
+      } else if (!cached) {
+        setIdentifiedItem(null)
+      }
     } catch {
-      setIdentifiedItem(null)
+      if (!cached) setIdentifiedItem(null)
     } finally {
       setIdentifying(false)
     }
@@ -242,12 +294,14 @@ export default function CountPage() {
         setIdentifiedItem(null)
       }
       if (data.record?.item) {
-        setIdentifiedItem({
+        const item = {
           sku: data.record.item.sku,
           nameAr: data.record.item.nameAr,
           nameEn: data.record.item.nameEn,
           qrCode: qrClean,
-        })
+        }
+        setIdentifiedItem(item)
+        cacheItem(item)
       }
       setQrInput("")
       setQty("")
@@ -260,6 +314,7 @@ export default function CountPage() {
     } catch (err: any) {
       const msg = String(err?.message || "")
       try {
+        const fromCache = identifiedItem || lookupCachedItem(qrClean)
         await enqueueCount({
           id: clientEventId,
           sessionId,
@@ -270,8 +325,8 @@ export default function CountPage() {
           notes: notes || undefined,
           clientEventId,
           createdAt: Date.now(),
-          itemName: identifiedItem?.nameAr || undefined,
-          itemSku: identifiedItem?.sku || undefined,
+          itemName: fromCache?.nameAr || undefined,
+          itemSku: fromCache?.sku || undefined,
         })
         setLastResult({
           status: "PENDING_SYNC",
@@ -438,7 +493,7 @@ export default function CountPage() {
           </div>
         </div>
         <button type="button" onClick={() => (cameraActive ? stopCamera() : startCamera())}
-          className={`shrink-0 min-h-[44px] px-3 rounded-xl text-sm font-bold ${cameraActive ? "bg-white text-red-700" : "bg-emerald-500 text-white"}`}>
+          className={`shrink-0 min-h-[44px] px-3 rounded-xl text-sm font-bold ${cameraActive ? "bg-white text-red-700" : "bg-emerald-500 text-white"`}>
           {cameraActive ? "إيقاف" : "كاميرا"}
         </button>
       </header>
@@ -563,7 +618,9 @@ export default function CountPage() {
           <LinkBarcodePanel barcode={linkBarcode} onClose={() => setShowLinkPanel(false)}
             onLinked={(item) => {
               setShowLinkPanel(false)
-              setIdentifiedItem({ sku: item.sku, nameAr: item.nameAr, nameEn: item.nameEn, qrCode: linkBarcode })
+              const linked = { sku: item.sku, nameAr: item.nameAr, nameEn: item.nameEn, qrCode: linkBarcode }
+              setIdentifiedItem(linked)
+              cacheItem(linked)
               setQrInput(item.sku || linkBarcode)
             }} />
         )}
