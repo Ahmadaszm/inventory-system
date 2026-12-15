@@ -8,6 +8,14 @@ import { LinkBarcodePanel } from "./LinkBarcodePanel"
 import { VoiceSearchButton } from "@/components/VoiceSearchButton"
 import { OcrCodeReader } from "@/components/OcrCodeReader"
 import { CountHistoryList } from "./CountHistoryList"
+import { OfflineSyncBanner } from "@/components/OfflineSyncBanner"
+import {
+  enqueueCount,
+  isOnline,
+  listPending,
+  pendingToHistoryRows,
+  removePending,
+} from "@/lib/offlineQueue"
 
 function uuid() {
   return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
@@ -17,7 +25,7 @@ function uuid() {
   })
 }
 
-const OK_STATUSES = ["COUNTED", "UNKNOWN_COUNTED", "ACCUMULATED", "UPDATED"]
+const OK_STATUSES = ["COUNTED", "UNKNOWN_COUNTED", "ACCUMULATED", "UPDATED", "PENDING_SYNC"]
 
 export default function CountPage() {
   const { status } = useSession()
@@ -55,29 +63,50 @@ export default function CountPage() {
   }, [status, router])
 
   async function loadHistory() {
+    let serverRows: any[] = []
     try {
-      const res = await fetch(`/api/stocktake/${sessionId}/records`)
-      if (!res.ok) return
-      const data = await res.json()
-      const rows = (data.records || []).map((r: any) => ({
-        id: r.id,
-        recordId: r.recordId,
-        qr: r.qr || "",
-        status: r.isUnknown ? "UNKNOWN_COUNTED" : "COUNTED",
-        qty: r.qty,
-        unit: r.unit || "PCS",
-        mode: r.mode || "add",
-        time: r.countedAt ? new Date(r.countedAt).toLocaleTimeString("ar-EG") : "",
-        item: r.nameAr || r.sku || r.qr || "",
-        sku: r.sku || "",
-        countedBy: r.countedBy || "",
-        totalForItem: r.totalForItem ?? r.qty,
-        qtyPcs: r.qtyPcs ?? 0,
-        qtyKg: r.qtyKg ?? 0,
-        stepIndex: r.stepIndex,
-      }))
-      setHistory(rows)
+      if (isOnline()) {
+        const res = await fetch(`/api/stocktake/${sessionId}/records`)
+        if (res.ok) {
+          const data = await res.json()
+          serverRows = (data.records || []).map((r: any) => ({
+            id: r.id,
+            recordId: r.recordId,
+            qr: r.qr || "",
+            status: r.isUnknown ? "UNKNOWN_COUNTED" : "COUNTED",
+            qty: r.qty,
+            unit: r.unit || "PCS",
+            mode: r.mode || "add",
+            time: r.countedAt ? new Date(r.countedAt).toLocaleTimeString("ar-EG") : "",
+            item: r.nameAr || r.sku || r.qr || "",
+            sku: r.sku || "",
+            countedBy: r.countedBy || "",
+            totalForItem: r.totalForItem ?? r.qty,
+            qtyPcs: r.qtyPcs ?? 0,
+            qtyKg: r.qtyKg ?? 0,
+            stepIndex: r.stepIndex,
+          }))
+          try {
+            localStorage.setItem(`count-history-${sessionId}`, JSON.stringify(serverRows))
+          } catch {}
+        }
+      }
     } catch {}
+
+    if (serverRows.length === 0) {
+      try {
+        const cached = localStorage.getItem(`count-history-${sessionId}`)
+        if (cached) serverRows = JSON.parse(cached)
+      } catch {}
+    }
+
+    let pendingRows: any[] = []
+    try {
+      const pending = await listPending(sessionId)
+      pendingRows = pendingToHistoryRows(pending)
+    } catch {}
+
+    setHistory([...pendingRows.reverse(), ...serverRows])
   }
 
   useEffect(() => {
@@ -205,6 +234,43 @@ export default function CountPage() {
     const clientEventId = uuid()
     const qrClean = code.replace(/[\r\n]+/g, " ").trim()
     const notes = [countNote.trim(), qtyUnit === "KG" ? "وحدة: كجم" : ""].filter(Boolean).join(" | ")
+    const offlinePayload = {
+      id: clientEventId,
+      sessionId,
+      qrCode: qrClean,
+      countedQty,
+      unit: qtyUnit as "PCS" | "KG",
+      mode: mode as "add" | "replace",
+      notes: notes || undefined,
+      clientEventId,
+      createdAt: Date.now(),
+      itemName: identifiedItem?.nameAr || undefined,
+      itemSku: identifiedItem?.sku || undefined,
+    }
+
+    if (!isOnline()) {
+      try {
+        await enqueueCount(offlinePayload)
+        setLastResult({
+          status: "PENDING_SYNC",
+          message: "تم الحفظ على الجهاز — ستتم المزامنة عند عودة الإنترنت",
+        })
+        setQrInput("")
+        setQty("")
+        setCountNote("")
+        setEditMode(false)
+        setEditStepIndex(null)
+        setEditRecordId(null)
+        inputRef.current?.focus()
+        await loadHistory()
+      } catch (err: any) {
+        setLastResult({ status: "ERROR", message: err?.message || "فشل الحفظ المحلي" })
+      } finally {
+        setLoading(false)
+      }
+      return
+    }
+
     try {
       const res = await fetch("/api/scan", {
         method: "POST",
@@ -244,7 +310,31 @@ export default function CountPage() {
       inputRef.current?.focus()
       await loadHistory()
     } catch (err: any) {
-      setLastResult({ status: "ERROR", message: err.message })
+      const msg = String(err?.message || "")
+      const looksNetwork =
+        !navigator.onLine ||
+        /failed to fetch|network|timeout|load failed|FetchError|ERR_/i.test(msg)
+      if (looksNetwork) {
+        try {
+          await enqueueCount(offlinePayload)
+          setLastResult({
+            status: "PENDING_SYNC",
+            message: "تعذر الاتصال — تم الحفظ محلياً وسيُزامَن لاحقاً",
+          })
+          setQrInput("")
+          setQty("")
+          setCountNote("")
+          setEditMode(false)
+          setEditStepIndex(null)
+          setEditRecordId(null)
+          inputRef.current?.focus()
+          await loadHistory()
+        } catch (e2: any) {
+          setLastResult({ status: "ERROR", message: e2?.message || msg })
+        }
+      } else {
+        setLastResult({ status: "ERROR", message: msg })
+      }
     } finally {
       setLoading(false)
     }
@@ -297,6 +387,13 @@ export default function CountPage() {
   }
 
   function startEditStep(h: any, stepIndex: number, step: any) {
+    if (h.pending) {
+      setLastResult({
+        status: "ERROR",
+        message: "لا يمكن تعديل عملية لم تُزامَن بعد — احذفها وسجّلها من جديد إن لزم",
+      })
+      return
+    }
     setQrInput(h.qr || "")
     setQty(String(step?.qty ?? h.qty ?? ""))
     setQtyUnit(step?.unit === "KG" || h.unit === "KG" ? "KG" : "PCS")
@@ -312,6 +409,12 @@ export default function CountPage() {
     const label = h.item || h.sku || h.qr || "هذا الصنف"
     if (!confirm(`هل تريد حذف «${label}» من الجرد؟`)) return
     try {
+      if (h.pending && h.pendingId) {
+        await removePending(h.pendingId)
+        setLastResult({ status: "UPDATED", message: "تم حذف العملية المحلية" })
+        await loadHistory()
+        return
+      }
       const res = await fetch(
         `/api/stocktake/${sessionId}/records?recordId=${encodeURIComponent(h.recordId || h.id)}`,
         { method: "DELETE" }
@@ -401,6 +504,8 @@ export default function CountPage() {
       </header>
 
       <main className="px-3 pt-3 max-w-lg mx-auto space-y-3">
+        <OfflineSyncBanner sessionId={sessionId} onSynced={() => loadHistory()} />
+
         {(cameraActive || cameraError) && (
           <div className="bg-white rounded-2xl shadow-sm overflow-hidden">
             {cameraError && <div className="bg-amber-50 text-amber-800 p-3 text-sm">{cameraError}</div>}
