@@ -464,7 +464,7 @@ export default function CountPage() {
           </div>
         </div>
         <button type="button" onClick={() => (cameraActive ? stopCamera() : startCamera())}
-          className={`shrink-0 min-h-[44px] px-3 rounded-xl text-sm font-bold ${cameraActive ? "bg-white text-red-700" : "bg-emerald-500 text-white"`}>
+          className={cameraActive ? "shrink-0 min-h-[44px] px-3 rounded-xl text-sm font-bold bg-white text-red-700" : "shrink-0 min-h-[44px] px-3 rounded-xl text-sm font-bold bg-emerald-500 text-white"}>
           {cameraActive ? "إيقاف" : "كاميرا"}
         </button>
       </header>
@@ -570,11 +570,13 @@ export default function CountPage() {
           </div>
 
           {lastResult && (
-            <div className={`text-sm p-3 rounded-xl border ${
-              lastResult.status === "ERROR" ? "bg-red-50 border-red-200 text-red-800" :
-              OK_STATUSES.includes(lastResult.status) ? "bg-emerald-50 border-emerald-200 text-emerald-900" :
-              "bg-slate-50 border-slate-200"
-            }`}>
+            <div className={
+              lastResult.status === "ERROR"
+                ? "text-sm p-3 rounded-xl border bg-red-50 border-red-200 text-red-800"
+                : OK_STATUSES.includes(lastResult.status)
+                  ? "text-sm p-3 rounded-xl border bg-emerald-50 border-emerald-200 text-emerald-900"
+                  : "text-sm p-3 rounded-xl border bg-slate-50 border-slate-200"
+            }>
               {lastResult.message || lastResult.status}
             </div>
           )}
