@@ -3,23 +3,153 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <title>لا يوجد اتصال — مخزون زمزم</title>
+  <meta name="theme-color" content="#9B1B1E" />
+  <title>وضع عدم الاتصال — مخزون زمزم</title>
   <style>
-    body { font-family: system-ui, sans-serif; background: #f8fafc; color: #0f172a; margin: 0; min-height: 100dvh; display: flex; align-items: center; justify-content: center; padding: 24px; }
-    .card { background: #fff; border-radius: 16px; padding: 28px; max-width: 360px; text-align: center; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
-    h1 { font-size: 1.25rem; margin: 0 0 8px; color: #9B1B1E; }
-    p { color: #64748b; font-size: 0.95rem; line-height: 1.6; margin: 0 0 20px; }
-    button { background: #9B1B1E; color: #fff; border: 0; border-radius: 12px; padding: 12px 20px; font-weight: 700; font-size: 1rem; width: 100%; }
+    * { box-sizing: border-box; }
+    body {
+      font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+      background: #f1f5f9;
+      color: #0f172a;
+      margin: 0;
+      min-height: 100dvh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    .card {
+      background: #fff;
+      border-radius: 20px;
+      padding: 24px;
+      max-width: 400px;
+      width: 100%;
+      box-shadow: 0 4px 20px rgba(0,0,0,.06);
+    }
+    .badge {
+      display: inline-block;
+      background: #fef3c7;
+      color: #92400e;
+      font-size: 12px;
+      font-weight: 700;
+      padding: 4px 10px;
+      border-radius: 999px;
+      margin-bottom: 12px;
+    }
+    h1 { font-size: 1.2rem; margin: 0 0 8px; color: #9B1B1E; }
+    p { color: #64748b; font-size: 0.92rem; line-height: 1.65; margin: 0 0 12px; }
+    .hint {
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-radius: 12px;
+      padding: 12px;
+      font-size: 0.85rem;
+      color: #475569;
+      margin-bottom: 16px;
+      text-align: right;
+    }
+    .hint strong { color: #0f172a; }
+    #pendingBox { display: none; margin-bottom: 16px; }
+    #pendingBox.show { display: block; }
+    .pending {
+      background: #eff6ff;
+      border: 1px solid #bfdbfe;
+      border-radius: 12px;
+      padding: 12px;
+      font-size: 0.9rem;
+      color: #1e40af;
+      text-align: right;
+    }
+    .actions { display: flex; flex-direction: column; gap: 8px; }
+    button, a.btn {
+      display: block;
+      text-align: center;
+      text-decoration: none;
+      border: 0;
+      border-radius: 12px;
+      padding: 14px 18px;
+      font-weight: 700;
+      font-size: 0.95rem;
+      cursor: pointer;
+      font-family: inherit;
+    }
+    .primary { background: #9B1B1E; color: #fff; }
+    .secondary { background: #fff; color: #9B1B1E; border: 2px solid #9B1B1E; }
+    .ghost { background: #f1f5f9; color: #334155; }
   </style>
 </head>
 <body>
   <div class="card">
-    <h1>تعذر الاتصال بالخادم</h1>
+    <span class="badge" id="netBadge">بدون اتصال / شبكة ضعيفة</span>
+    <h1>تعذر تحميل الصفحة من الخادم</h1>
     <p>
       الشبكة ضعيفة أو غير متاحة (بيانات الجوال / 3G).<br />
-      تأكد من تفعيل الإنترنت ثم أعد المحاولة.
+      عمليات العد المحفوظة على الجهاز <strong>لن تُفقد</strong> وستُزامَن عند عودة الإنترنت.
     </p>
-    <button type="button" onclick="location.reload()">إعادة المحاولة</button>
+
+    <div id="pendingBox">
+      <div class="pending" id="pendingText"></div>
+    </div>
+
+    <div class="hint">
+      <strong>للعمل بدون نت:</strong>
+      افتح شاشة العد مرة وأنت متصل، ثم يمكنك الاستمرار في التسجيل حتى لو انقطع الاتصال — المزامنة تتم تلقائياً لاحقاً.
+    </div>
+
+    <div class="actions">
+      <button type="button" class="primary" onclick="retryNow()">إعادة المحاولة</button>
+      <a class="btn secondary" id="lastSessionBtn" href="/" style="display:none">متابعة آخر جلسة جرد</a>
+      <a class="btn ghost" href="/">الصفحة الرئيسية (من الذاكرة)</a>
+      <a class="btn ghost" href="/login">تسجيل الدخول</a>
+    </div>
   </div>
+
+  <script>
+    function retryNow() {
+      var btn = document.querySelector(".primary");
+      if (btn) { btn.textContent = "جاري المحاولة..."; btn.disabled = true; }
+      location.reload();
+    }
+
+    try {
+      var last = localStorage.getItem("last-count-url");
+      if (last && last.indexOf("/stocktake/") !== -1) {
+        var a = document.getElementById("lastSessionBtn");
+        a.href = last;
+        a.style.display = "block";
+      }
+    } catch (e) {}
+
+    try {
+      var req = indexedDB.open("zmzm-offline-v1", 1);
+      req.onsuccess = function () {
+        var db = req.result;
+        if (!db.objectStoreNames.contains("pendingCounts")) return;
+        var tx = db.transaction("pendingCounts", "readonly");
+        var store = tx.objectStore("pendingCounts");
+        var getAll = store.getAll();
+        getAll.onsuccess = function () {
+          var rows = getAll.result || [];
+          var n = rows.filter(function (r) {
+            return r.status === "pending" || r.status === "failed";
+          }).length;
+          if (n > 0) {
+            document.getElementById("pendingBox").classList.add("show");
+            document.getElementById("pendingText").textContent =
+              "لديك " + n + " عملية عد محفوظة على الجهاز وبانتظار المزامنة عند عودة الإنترنت.";
+          }
+        };
+      };
+    } catch (e) {}
+
+    if (navigator.onLine) {
+      document.getElementById("netBadge").textContent = "الخادم بطيء أو غير مستجيب";
+    }
+
+    window.addEventListener("online", function () {
+      document.getElementById("netBadge").textContent = "عاد الاتصال — جاري إعادة التحميل...";
+      setTimeout(function () { location.reload(); }, 800);
+    });
+  </script>
 </body>
 </html>
