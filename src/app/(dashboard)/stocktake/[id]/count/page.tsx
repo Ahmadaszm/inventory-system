@@ -17,7 +17,7 @@ import {
   removePending,
 } from "@/lib/offlineQueue"
 import { cacheItem, lookupCachedItem } from "@/lib/itemCache"
-import { searchCatalogLocal, syncCatalogFromServer, getCatalogMeta } from "@/lib/itemCatalog"
+import { searchCatalogLocal, syncCatalogFromServer, getCatalogMeta, mergeCatalogItems } from "@/lib/itemCatalog"
 
 function uuid() {
   return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
@@ -100,7 +100,7 @@ export default function CountPage() {
     if (status === "authenticated" && sessionId) loadHistory()
   }, [status, sessionId])
 
-  // Sync offline item catalog when online (once per day or if empty)
+  // Sync offline item catalog when online (if empty or older than 12h)
   useEffect(() => {
     if (status !== "authenticated") return
     if (typeof navigator !== "undefined" && !navigator.onLine) return
@@ -108,12 +108,11 @@ export default function CountPage() {
     ;(async () => {
       try {
         const meta = getCatalogMeta()
-        const day = 24 * 60 * 60 * 1000
-        const stale = !meta || !meta.count || Date.now() - (meta.syncedAt || 0) > day
-        if (!stale) return
+        const halfDay = 12 * 60 * 60 * 1000
+        const need = !meta || !meta.count || meta.count < 50 || Date.now() - (meta.syncedAt || 0) > halfDay
+        if (!need) return
         await syncCatalogFromServer()
       } catch {}
-      if (cancelled) return
     })()
     return () => { cancelled = true }
   }, [status])
@@ -138,6 +137,15 @@ export default function CountPage() {
         try {
           const local = await searchCatalogLocal(query)
           setItemSearchResults(local)
+          if (!local.length) {
+            const meta = getCatalogMeta()
+            if (!meta || !meta.count) {
+              setLastResult({
+                status: "ERROR",
+                message: "كتالوج الأصناف غير محمّل — افتح التطبيق على واي فاي مرة لتحميله",
+              })
+            }
+          }
         } catch {
           setItemSearchResults([])
         } finally {
@@ -151,9 +159,27 @@ export default function CountPage() {
           const data = await res.json()
           const items = data.items || []
           setItemSearchResults(items)
-          for (const it of items.slice(0, 30)) {
+          for (const it of items.slice(0, 40)) {
             if (it.nameAr) cacheItem({ sku: it.sku, nameAr: it.nameAr, nameEn: it.nameEn, qrCode: it.sku })
           }
+          try {
+            await mergeCatalogItems(
+              items.map((it: any) => ({
+                id: it.id,
+                sku: it.sku,
+                nameAr: it.nameAr,
+                nameEn: it.nameEn,
+                uom: it.uom,
+                internalId: it.internalId,
+              }))
+            )
+          } catch {}
+          try {
+            const meta = getCatalogMeta()
+            if (!meta || (meta.count || 0) < 200) {
+              syncCatalogFromServer().catch(() => {})
+            }
+          } catch {}
           setItemSearching(false)
           return
         }
