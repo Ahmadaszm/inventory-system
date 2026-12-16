@@ -141,6 +141,31 @@ export async function syncCatalogFromServer(
   return all.length
 }
 
+/** Merge a batch of items into the existing catalog (keeps offline growing from online searches) */
+export async function mergeCatalogItems(batch: CatalogItem[]): Promise<void> {
+  if (!batch?.length) return
+  const existing = await loadCatalog()
+  const map = new Map<string, CatalogItem>()
+  for (const it of existing) {
+    if (it?.id) map.set(it.id, it)
+    else if (it?.sku) map.set("sku:" + it.sku, it)
+  }
+  for (const it of batch) {
+    if (!it) continue
+    const key = it.id || ("sku:" + (it.sku || ""))
+    if (!key || key === "sku:") continue
+    map.set(key, {
+      id: it.id || key,
+      sku: it.sku || "",
+      nameAr: it.nameAr || "",
+      nameEn: it.nameEn,
+      uom: it.uom,
+      internalId: it.internalId,
+    })
+  }
+  await saveCatalog(Array.from(map.values()))
+}
+
 function haystack(it: CatalogItem): string {
   return [it.sku, it.nameAr, it.nameEn || "", it.internalId || ""]
     .join(" ")
